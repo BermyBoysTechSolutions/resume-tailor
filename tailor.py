@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
 """
-Job Resume Tailor — Autonomous Loop
-====================================
-Drop job listing links into inbox/, or send them to me in Telegram.
-I'll fetch the job description, tailor your resume, and save the result.
+tailor.py — Agent-Accessible Job Resume Tailor
+===============================================
+Designed for any AI agent to call autonomously.
 
-Usage:
+Agent protocol:
+  1. Agent reads resume.md
+  2. Agent fetches job description (via web tools or search)
+  3. Agent calls: python3 tailor.py --url <job_url> --desc "description" [--json]
+  4. Agent reads output/ for the generated PDF
+
+Standalone CLI:
     python3 tailor.py https://linkedin.com/jobs/view/123
     python3 tailor.py --batch
+
+Agent flags:
+    --url <url>       Job listing URL
+    --desc <text>     Job description text (agent provides this)
+    --json / -j       JSON output for easy agent parsing
 """
 
 import json, os, re, sys, time, urllib.request
@@ -20,7 +30,6 @@ OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 RESUME_PATH = BASE_DIR / "resume.md"
 
-# Load API key from environment or config file
 auth_paths = [
     Path.home() / ".config/resume-tailor/auth.json",
     Path.home() / ".local/share/opencode/auth.json",
@@ -35,9 +44,9 @@ def _load_api_key():
     env_key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if env_key:
         return env_key
-    raise RuntimeError(f"No API key found. Place it in {auth_paths[0]} or set OPENROUTER_API_KEY")
+    raise RuntimeError("No API key found")
 
-API_KEY = _load_api_key()
+API_KEY = ***
 MODEL = "deepseek/deepseek-v4-flash"
 
 os.makedirs(INBOX_DIR, exist_ok=True)
@@ -51,7 +60,7 @@ def log(msg):
     ts = datetime.now().strftime("%H:%M:%S")
     with open(LOGS_DIR / "tailor.log", "a") as f:
         f.write(f"[{ts}] {msg}\n")
-    print(f"[{ts}] {msg}")
+    print(f"[{ts}] {msg}", file=sys.stderr)
 
 
 def fetch_job_description(url: str) -> str:
@@ -75,7 +84,6 @@ def fetch_job_description(url: str) -> str:
         text = re.sub(r"<[^>]+>", " ", text)
         text = re.sub(r"\s+", " ", text).strip()
 
-        # Jump to actual job description content
         lc = text.lower()
         markers = ["job description", "about the job", "role overview",
                    "what you'll do", "responsibilities", "requirements",
@@ -149,25 +157,22 @@ Produce a version of my resume tailored for THIS job. Everything factual — re-
     result = call_llm([{"role": "user", "content": user}], system)
 
     if result.startswith("❌"):
-        return False, result
+        return False, result, ""
 
-    # Save
     safe = re.sub(r"[^a-zA-Z0-9]", "_", (job_url.split("/")[-1] or job_url)[:30])[:50]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = f"tailored_{ts}_{safe}.md"
-    # Save markdown
-    with open(OUTPUT_DIR / fname, "w") as f:
+    fname = f"tailored_{ts}_{safe}"
+
+    with open(OUTPUT_DIR / f"{fname}.md", "w") as f:
         f.write(result)
 
-    # Generate PDF
-    pdf_fname = fname.replace(".md", ".pdf")
-    pdf_path = str(OUTPUT_DIR / pdf_fname)
+    pdf_path = str(OUTPUT_DIR / f"{fname}.pdf")
     try:
         generate_pdf(pdf_path, result)
-        return True, f"✅ PDF: {pdf_fname}"
+        return True, f"✅ PDF: {fname}.pdf", f"{fname}.pdf"
     except Exception as e:
         log(f"  PDF generation failed: {e}")
-        return True, f"✅ Markdown: {fname} (PDF failed: {e})"
+        return True, f"✅ Markdown: {fname}.md", f"{fname}.md"
 
 
 def process_job(url):
@@ -176,11 +181,29 @@ def process_job(url):
     if not text or len(text) < 200:
         return {"url": url, "status": "error", "error": "Could not fetch job description (got <200 chars)"}
     log(f"  Fetched {len(text)} chars")
-    ok, msg = tailor_resume(url, text)
-    return {"url": url, "status": "done" if ok else "no_match", "message": msg, "content": msg if ok else ""}
+    ok, msg, pdf_file = tailor_resume(url, text)
+    return {"url": url, "status": "done" if ok else "no_match", "message": msg, "pdf": pdf_file, "content": msg if ok else ""}
 
 
 if __name__ == "__main__":
+    use_json = "--json" in sys.argv or "-j" in sys.argv
+
+    # Agent protocol: --url + --desc (agent provides description directly)
+    if "--url" in sys.argv and "--desc" in sys.argv:
+        url_idx = sys.argv.index("--url") + 1
+        desc_idx = sys.argv.index("--desc") + 1
+        if url_idx < len(sys.argv) and desc_idx < len(sys.argv):
+            url = sys.argv[url_idx]
+            desc = sys.argv[desc_idx]
+            log(f"📥 Agent-called: {url}")
+            ok, msg, pdf_file = tailor_resume(url, desc)
+            if use_json:
+                print(json.dumps({"status": "done" if ok else "no_match", "message": msg, "pdf": pdf_file}))
+            else:
+                print(msg)
+            sys.exit(0)
+
+    # Batch mode
     if len(sys.argv) > 1 and sys.argv[1] in ("--batch", "-b"):
         urls = []
         for f in sorted(INBOX_DIR.glob("*.txt")):
@@ -188,17 +211,28 @@ if __name__ == "__main__":
             urls.extend(found)
             f.rename(INBOX_DIR / f"{f.stem}.done{f.suffix}")
         log(f"📚 Found {len(urls)} URLs in inbox")
+        results = []
         for u in urls:
             r = process_job(u)
             log(f"  {r['status']}: {r.get('message', '')}")
+            results.append(r)
             time.sleep(1)
+        if use_json:
+            print(json.dumps(results))
 
+    # Single URL from CLI
     elif len(sys.argv) > 1 and sys.argv[1].startswith("http"):
         r = process_job(sys.argv[1])
-        print(r.get("message", "❌ Failed"))
-        if r["status"] == "done":
-            print("\n─── Preview ───")
-            print(r["content"][:1200])
+        if use_json:
+            print(json.dumps(r))
+        else:
+            print(r.get("message", "❌ Failed"))
+            if r["status"] == "done":
+                print("\n─── Preview ───")
+                md_file = r.get("pdf", "").replace(".pdf", ".md")
+                md_path = OUTPUT_DIR / md_file
+                if md_path.exists():
+                    print(md_path.read_text()[:1200])
 
     else:
         print(__doc__.strip())

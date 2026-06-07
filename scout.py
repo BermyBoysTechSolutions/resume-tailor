@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
 """
-Job Scout — Proactive Job Finder
-=================================
-Searches for relevant job listings matching your resume, fetches descriptions,
-tailors your resume, and generates PDFs — all autonomously.
+scout.py — Agent-Accessible Autonomous Job Scout
+================================================
+Designed for any AI agent to call autonomously.
 
-Run on a cron or trigger manually to get a batch of tailored applications.
+Agent protocol:
+  python3 scout.py                    — auto-search from resume.md
+  python3 scout.py --json             — JSON output for agent parsing
+  python3 scout.py "M365 admin"       — search specific terms
+
+Flow:
+  1. Extracts search terms from resume.md
+  2. Searches job boards for matching roles
+  3. Fetches descriptions, tailors resumes, generates PDFs
+  4. Outputs file paths for agent to collect
+
+All generated PDFs land in output/. Duplicates tracked in _applied.json.
 """
 
-import json, os, re, sys, time, urllib.request, urllib.parse, urllib.error
+import json, os, re, sys, time, urllib.request, urllib.parse
 from datetime import datetime
 from pathlib import Path
 
@@ -34,7 +44,7 @@ def _load_api_key():
         return env_key
     raise RuntimeError("No API key found")
 
-API_KEY = _load_api_key()
+API_KEY = ***
 MODEL = "deepseek/deepseek-v4-flash"
 RESUME_TEXT = open(RESUME_PATH).read()
 
@@ -45,7 +55,7 @@ def log(msg):
     ts = datetime.now().strftime("%H:%M:%S")
     with open(LOGS_DIR / "scout.log", "a") as f:
         f.write(f"[{ts}] {msg}\n")
-    print(f"[{ts}] {msg}")
+    print(f"[{ts}] {msg}", file=sys.stderr)
 
 def call_llm(messages, system=""):
     payload = {
@@ -67,74 +77,32 @@ def call_llm(messages, system=""):
 def extract_search_terms():
     """Ask LLM to extract relevant search terms from the resume."""
     system = "You are a job search strategist. Analyze this resume and return a JSON array of 8-12 search queries that would find the best matching jobs. Focus on: job titles, skill combinations, industries. Return ONLY a JSON array of strings, no other text."
-    user = f"""Analyze this resume and give me search queries to find matching jobs:
-
-{RESUME_TEXT[:2000]}"""
+    user = f"Analyze this resume and give me search queries to find matching jobs:\n\n{RESUME_TEXT[:2000]}"
     result = call_llm([{"role": "user", "content": user}], system)
-    # Extract JSON array from response
     try:
         return json.loads(re.search(r'\[.*?\]', result, re.DOTALL).group())
     except:
         return [
-            "systems administrator",
-            "telecommunications engineer",
-            "IT systems administrator",
-            "intune administrator",
-            "M365 administrator",
-            "VoIP engineer",
-            "cloud administrator",
-            "IT operations manager",
-            "endpoint management",
-            "AI automation engineer"
+            "systems administrator", "M365 administrator", "telecommunications engineer",
+            "intune administrator", "endpoint management", "VoIP engineer",
+            "IT systems administrator", "cloud administrator"
         ]
 
-def search_jobs(query, max_results=5):
-    """Search for jobs using a public job board API or web search."""
+def search_jobs(query, max_results=3):
+    """Search for jobs using Google + site operators."""
     results = []
-    try:
-        # Use Indeed RSS feed search as a lightweight option
-        params = urllib.parse.urlencode({
-            "q": query,
-            "l": "remote",
-            "sort": "date",
-            "limit": max_results,
-        })
-        # Try Google search for job listings
-        req = urllib.request.Request(
-            f"https://www.google.com/search?q={'+'.join(query.split())}+job+remote+2026&num={max_results}",
-            headers={
-                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            }
-        )
-        # Actually, let's use a simpler approach - search various job boards
-        return search_linkedin_fallback(query, max_results)
-    except Exception as e:
-        log(f"  Search error: {e}")
-        return []
-
-def search_linkedin_fallback(query, max_results):
-    """Search LinkedIn via Google with site:linkedin.com/jobs."""
-    results = []
-    search_urls = [
-        f"https://www.google.com/search?q=site:linkedin.com/jobs+{'%20'.join(query.split())}+remote&num={max_results}",
-        f"https://www.google.com/search?q=site:indeed.com+{'%20'.join(query.split())}+remote&num={max_results}",
-    ]
-    for url in search_urls:
+    domains = ["linkedin.com/jobs/view", "indeed.com/viewjob", "glassdoor.com/job"]
+    for domain in domains:
         try:
+            search_url = f"https://www.google.com/search?q=site:{domain}+{'%20'.join(query.split())}+remote&num={max_results}"
             req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-                    "Accept": "text/html",
-                }
+                search_url,
+                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 html = resp.read().decode("utf-8", errors="replace")
-                # Extract URLs from Google search results
-                urls_found = re.findall(r'https?://(?:www\.)?linkedin\.com/jobs/view/\d+', html)
-                urls_found += re.findall(r'https?://(?:www\.)?indeed\.com/viewjob\?[^"\']+', html)
-                urls_found += re.findall(r'https?://(?:www\.)?linkedin\.com/jobs/view/\d+[^"\']*', html)
-                for u in urls_found:
+                found = re.findall(r'https?://(?:www\.)?(?:linkedin\.com/jobs/view/\d+|indeed\.com/viewjob\?[^"\'&]+|glassdoor\.com/job[^"\'&]+)', html)
+                for u in found:
                     clean_url = u.split('&')[0].split('?')[0]
                     if clean_url not in results:
                         results.append(clean_url)
@@ -150,19 +118,12 @@ def load_applied():
 def save_applied(applied):
     applied_log.write_text(json.dumps(applied, indent=2))
 
-def process_job(url, skip_check=False):
-    """Process a single job URL using the tailor logic."""
-    from resume_pdf import generate_pdf
-    
-    log(f"📥 {url}")
-    
-    # Fetch job description
+def fetch_job_description(url: str) -> str:
+    """Fetch and extract job description from URL."""
     try:
         req = urllib.request.Request(
             url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-            },
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             html = resp.read().decode("utf-8", errors="replace")
@@ -182,108 +143,80 @@ def process_job(url, skip_check=False):
                 best = idx
         if best < len(text):
             text = text[best:]
-        job_text = text[:8000]
-    except Exception as e:
-        log(f"  Fetch failed: {e}")
-        return None
-    
-    if not job_text or len(job_text) < 200:
-        return None
-    
-    # Tailor resume
-    system = """You are an expert resume tailor. You take a candidate's resume and a job description and produce a version optimized for that role.
+        return text[:8000]
+    except:
+        return ""
 
-CRITICAL — DO NOT FABRICATE:
-- NEVER invent new roles, employers, degrees, certifications, or skills.
-- If the match is very weak, say "❌ No match" and explain why.
+def tailor_resume(job_url, job_text):
+    """Tailor resume for one job. Returns (success, message, filename)."""
+    from resume_pdf import generate_pdf
 
-RULES:
-1. Keep same structure — RE-FRAME existing experience
-2. Rewrite summary for the specific role + company
-3. Emphasize relevant bullets, de-emphasize irrelevant ones
-4. Add "Key Achievements" section with 3 rewritten existing accomplishments
-5. Output ONLY the resume — no commentary"""
+    system = """You are an expert resume tailor. Re-frame existing experience to match the job. Never invent. Output ONLY the resume."""
+    user = f"""## JOB DESCRIPTION\nURL: {job_url}\n{job_text[:5000]}\n\n## CURRENT RESUME\n{RESUME_TEXT}\n\nProduce a tailored resume for this job. Factual only."""
 
-    user = f"""## JOB DESCRIPTION
-URL: {url}
-{job_text[:5000]}
-
-## CURRENT RESUME
-{RESUME_TEXT}
-
-## INSTRUCTIONS
-Produce a tailored resume for this job. Factual only."""
-    
-    log(f"  Generating tailored resume...")
-    try:
-        result = call_llm([{"role": "user", "content": user}], system)
-    except Exception as e:
-        log(f"  LLM error: {e}")
-        return None
-    
+    result = call_llm([{"role": "user", "content": user}], system)
     if result.startswith("❌"):
-        log(f"  No match: {result}")
-        return None
-    
-    # Save and generate PDF
-    safe = re.sub(r"[^a-zA-Z0-9]", "_", (url.split("/")[-1] or url)[:30])[:50]
+        return False, result, ""
+
+    safe = re.sub(r"[^a-zA-Z0-9]", "_", (job_url.split("/")[-1] or job_url)[:30])[:50]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     fname = f"scouted_{ts}_{safe}"
-    
+
     with open(OUTPUT_DIR / f"{fname}.md", "w") as f:
         f.write(result)
-    
-    pdf_path = str(OUTPUT_DIR / f"{fname}.pdf")
     try:
-        generate_pdf(pdf_path, result)
-        log(f"  ✅ PDF: {fname}.pdf")
-        return {
-            "url": url,
-            "pdf": f"{fname}.pdf",
-            "md": f"{fname}.md",
-            "time": datetime.now().isoformat(),
-        }
+        generate_pdf(str(OUTPUT_DIR / f"{fname}.pdf"), result)
+        return True, f"✅ PDF: {fname}.pdf", fname
     except Exception as e:
-        log(f"  PDF failed: {e}")
-        return None
-
+        return True, f"✅ MD: {fname}.md (PDF failed)", fname
 
 def scout(queries=None, max_per_query=3):
-    """Main scout loop — search, filter, process."""
+    """Main scout loop."""
     if not queries:
         log("🔍 Extracting search terms from resume...")
         queries = extract_search_terms()
-    
+
     log(f"🔍 Searching with {len(queries)} queries")
     applied = load_applied()
     applied_urls = {a["url"] for a in applied}
     processed = []
-    
-    for query in queries[:8]:  # Limit to 8 queries
+
+    for query in queries[:8]:
         log(f"  Searching: {query}")
         urls = search_jobs(query, max_per_query)
         log(f"    Found {len(urls)} results")
-        
+
         for url in urls:
             if url in applied_urls:
-                log(f"    Skipping (already applied): {url[:60]}")
+                log(f"    Already applied: {url[:60]}")
                 continue
-            
-            result = process_job(url)
-            if result:
+            log(f"📥 {url}")
+            job_text = fetch_job_description(url)
+            if not job_text or len(job_text) < 200:
+                log(f"    Could not fetch description")
+                continue
+            ok, msg, fname = tailor_resume(url, job_text)
+            log(f"    {msg}")
+            if ok:
+                result = {"url": url, "pdf": f"{fname}.pdf", "time": datetime.now().isoformat()}
                 applied.append(result)
                 processed.append(result)
                 save_applied(applied)
-            
-            time.sleep(1)  # Rate limit
-    
+            time.sleep(1)
+
     log(f"🎯 Scout complete: {len(processed)} new tailored resumes")
     return processed
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        queries = sys.argv[1:]
-        scout(queries)
+    use_json = "--json" in sys.argv or "-j" in sys.argv
+    queries = [a for a in sys.argv[1:] if not a.startswith("--")]
+
+    results = scout(queries if queries else None)
+
+    if use_json:
+        print(json.dumps({"count": len(results), "results": results}))
     else:
-        scout()
+        print(f"\n🎯 {len(results)} new tailored resumes in output/")
+        for r in results:
+            print(f"  • {r['pdf']} — {r['url']}")

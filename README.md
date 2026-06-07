@@ -1,112 +1,92 @@
 # JobWeaver 🕸️
 
-**Scout jobs. Weave resumes. Ship PDFs.**
+**An AI-agent-native job scout and resume tailor.**
 
-JobWeaver is an autonomous AI-powered system that scouts job boards for roles matching your resume, tailors your resume for each specific job, and generates recruiter-ready PDFs — all without you manually searching or pasting links.
+Designed to be called by any AI agent (OpenClaw, Claude Code, Codex, OpenCode, etc.) to autonomously scout job listings, tailor resumes, and generate recruiter-ready PDFs.
 
-## How It Works
+## Agent Protocol
+
+All tools are CLI-callable with zero interactive input. Every output lands in `output/` as clean files.
 
 ```
-Resume → Scout jobs → Fetch descriptions → Tailor → PDF
+# Agent: find matching jobs and generate tailored PDFs
+python3 scout.py
+
+# Agent: tailor resume for a specific job the agent already found
+python3 tailor.py --url https://linkedin.com/jobs/view/123 --desc "job description text here"
+
+# Agent: batch process multiple jobs
+python3 tailor.py --batch
 ```
 
-Two modes:
+No prompts. No config files to edit mid-run. Just `resume.md` and an API key.
 
-**🕵️ Scout Mode** — "Find me jobs"
-- Analyzes your resume to extract search terms
-- Searches job boards for matching roles
-- Fetches descriptions for each
-- Tailors your resume to each specific job
-- Sends you recruiter-ready PDFs
+## How Humans Use It
 
-**🎯 Manual Mode** — "Here's a specific job"
-- Drop a LinkedIn/Indeed URL
-- Fetches the description (even through blocks)
-- Tailors your resume
-- Generates PDF
+**🕸️ Scout Mode** — "Find me jobs I'd be good for"
+- Analyzes your resume, searches job boards, tailors everything, delivers PDFs
 
-## Features
-
-- **Autonomous scouting**: No links needed — it finds jobs for you
-- **Anti-hallucination guardrails**: Never invents experience you don't have
-- **Professional PDFs**: Two-column layout, clean typography, recruiter-ready
-- **Batch processing**: Handle 10+ jobs at once
-- **No duplicates**: Tracks already-processed jobs
-- **Zero configuration needed**: Drop your resume, run it
+**🎯 Manual Mode** — "Tailor this specific job"
+- Drop a link, get a PDF back
 
 ## Quick Start
 
 ```bash
-# 1. Clone and install
+# Install
 git clone https://github.com/BermyBoysTechSolutions/JobWeaver.git
 cd JobWeaver
 pip install reportlab
 
-# 2. Add your resume
-# Copy RESUME_TEMPLATE.md to resume.md and fill in your experience
+# Add your resume
+cp RESUME_TEMPLATE.md resume.md
+# ... fill in your experience ...
 
-# 3. Set up API key
+# Set API key
 cp auth.example.json ~/.config/resume-tailor/auth.json
-# Edit the key file with your OpenRouter API key
-# Or set: export OPENROUTER_API_KEY=sk-or-...
+# edit with your OpenRouter key, or: export OPENROUTER_API_KEY=sk-...
 
-# 4. Scout for matching jobs
-python scout.py
+# Scout mode — finds matching jobs
+python3 scout.py
 
-# 5. Or process a specific job
-python tailor.py https://linkedin.com/jobs/view/123
+# Manual mode — specific job
+python3 tailor.py https://linkedin.com/jobs/view/123
 ```
 
 ## File Structure
 
 ```
 JobWeaver/
-├── scout.py          # 🕵️ Autonomous job scout
-├── tailor.py         # 🎯 Manual job → resume pipeline
+├── scout.py          # Auto scout — resume → search → tailor → PDF
+├── tailor.py         # Single job — URL/desc → tailor → PDF
 ├── resume_pdf.py     # PDF generator (two-column layout)
-├── resume.md         # Your source-of-truth resume
-├── RESUME_TEMPLATE.md# Format guide
-├── auth.example.json # API key template
-├── inbox/            # Drop job URLs here for batch
-├── output/           # Tailored PDFs land here
-└── _applied.json     # Tracks processed jobs
+├── resume.md         # Your source-of-truth resume ← AGENT READS THIS
+├── output/           # All generated PDFs ← AGENT READS THIS
+└── _applied.json     # Duplicate tracking
 ```
 
-## Examples
+## Agent Integration Example
 
-**Scout mode** — runs 8 different searches based on your resume, processes the best matches:
+This is designed to slot into any multi-agent system. Here's how an orchestrator agent (like OpenClaw's "Ibrahim") would use it:
+
 ```
-$ python scout.py
-🔍 Extracting search terms from resume...
-🔍 Searching with 10 queries
-  Searching: systems administrator → Found 3 results
-  Searching: M365 administrator → Found 3 results
-  ✅ PDF: scouted_20260607_saic-m365-admin.pdf
-🎯 Scout complete: 1 new tailored resume
+Agent receives: "Find me jobs and tailor my resume"
+Agent calls:    python3 scout.py
+Agent reads:    output/ for generated PDFs
+Agent delivers: PDFs to human via Telegram/Discord/Slack
 ```
 
-**Manual mode** — one specific job:
-```
-$ python tailor.py https://linkedin.com/jobs/view/123
-📥 Processing...
-  Fetched job description (6,200 chars)
-  Generating tailored resume...
-✅ PDF: tailored_20260607_123.pdf
-```
+## Design Principles
+
+- **Agent-first**: Every script is CLI-callable, non-interactive, output predictable
+- **Zero hallucination**: Strict guardrails prevent inventing experience
+- **Professional output**: Two-column PDFs, not markdown files
+- **Duplicate-proof**: `_applied.json` means you never re-process the same job
 
 ## Requirements
 
 - Python 3.10+
 - `reportlab` (PDF generation)
-- OpenRouter API key (~$0.001 per run with DeepSeek V4 Flash)
-
-## The Weave Philosophy
-
-Most resume tools just match keywords. JobWeaver actually understands your experience:
-
-- **Re-frames, not fabricates**: Your achievements get rewritten to emphasize relevance, never invented
-- **Honest mismatch detection**: If a job doesn't fit, it tells you instead of lying
-- **Progressive optimization**: Each iteration teaches the model to better match your style
+- OpenRouter API key (~$0.001 per run)
 
 ## License
 
@@ -114,4 +94,4 @@ MIT
 
 ---
 
-*Built by Sultan Command — because you shouldn't have to apply to jobs one at a time.*
+*Built by Sultan Command — AI agents doing the work so you don't have to.*
