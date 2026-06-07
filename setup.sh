@@ -1,25 +1,25 @@
 #!/bin/bash
-# Job Resume Tailor — Setup
+# JobWeaver — Setup
 
 echo "🔧 Installing dependencies..."
-pip3 install --break-system-packages --quiet beautifulsoup4 lxml 2>/dev/null || true
+pip3 install --break-system-packages --quiet reportlab 2>/dev/null || true
 
-echo "📄 Copying resume..."
-cp ~/.openclaw/workspace/resumes/resume-tailored.md ~/projects/job-resume-tailor/resume.md
+echo "📄 Checking resume.md..."
+if [ ! -f "resume.md" ]; then
+    echo "⚠️  No resume.md found. Copy RESUME_TEMPLATE.md to resume.md and fill it in."
+    echo "   cp RESUME_TEMPLATE.md resume.md"
+fi
 
-echo "✅ Ready."
+echo "✅ JobWeaver ready."
 echo ""
 echo "─── USAGE ───"
 echo ""
-echo "Single URL:"
-echo "  python3 ~/projects/job-resume-tailor/tailor.py https://linkedin.com/jobs/view/123"
+echo "Autonomous scout (finds jobs for you):"
+echo "  python3 scout.py"
 echo ""
-echo "Batch (drop URLs into inbox/):"
-echo "  echo 'https://linkedin.com/jobs/view/123' > ~/projects/job-resume-tailor/inbox/job1.txt"
-echo "  python3 ~/projects/job-resume-tailor/tailor.py --batch"
+echo "Single job URL:"
+echo "  python3 tailor.py https://linkedin.com/jobs/view/123"
 echo ""
-echo "Watch mode (auto-poll every 30s):"
-echo "  python3 ~/projects/job-resume-tailor/tailor.py --watch"
-echo ""
-echo "Telegram:"
-echo "  Just send me job links in this chat and I'll process them."
+echo "Batch mode (drop URLs into inbox/):"
+echo "  echo 'https://linkedin.com/jobs/view/123' > inbox/job1.txt"
+echo "  python3 tailor.py --batch"

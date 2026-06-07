@@ -4,6 +4,8 @@ resume.md
 output/
 logs/
 inbox/*.done
+# Tracked jobs database
+_applied.json
 # Python cache
 __pycache__/
 *.pyc

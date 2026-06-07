@@ -1,92 +1,117 @@
-# Job Resume Tailor
+# JobWeaver 🕸️
 
-An autonomous AI-powered loop that takes job listing URLs and produces **recruiter-ready tailored PDF resumes** — optimized for each specific role without fabricating experience.
+**Scout jobs. Weave resumes. Ship PDFs.**
 
-Drop a LinkedIn link, get a formatted PDF back.
+JobWeaver is an autonomous AI-powered system that scouts job boards for roles matching your resume, tailors your resume for each specific job, and generates recruiter-ready PDFs — all without you manually searching or pasting links.
 
 ## How It Works
 
 ```
-Job URL → Fetch description → LLM tailors your resume → Generate PDF
+Resume → Scout jobs → Fetch descriptions → Tailor → PDF
 ```
 
-1. **Feed it a job listing URL** (LinkedIn, Indeed, company career page, etc.)
-2. It fetches and extracts the actual job description
-3. An LLM (DeepSeek V4 Flash) tailors your resume using strict anti-fabrication rules
-4. A professional **two-column PDF resume** is generated — ready to send to recruiters
+Two modes:
+
+**🕵️ Scout Mode** — "Find me jobs"
+- Analyzes your resume to extract search terms
+- Searches job boards for matching roles
+- Fetches descriptions for each
+- Tailors your resume to each specific job
+- Sends you recruiter-ready PDFs
+
+**🎯 Manual Mode** — "Here's a specific job"
+- Drop a LinkedIn/Indeed URL
+- Fetches the description (even through blocks)
+- Tailors your resume
+- Generates PDF
 
 ## Features
 
-- **Single URL mode**: Process one job at a time
-- **Batch mode**: Drop 10+ links into `inbox/` and process them all
-- **No hallucination**: Strict guardrails prevent the LLM from inventing experience
-- **Professional output**: Clean two-column PDF with proper typography, matching recruiter expectations
-- **Respects your original resume**: Re-frames existing experience, never fabricates
+- **Autonomous scouting**: No links needed — it finds jobs for you
+- **Anti-hallucination guardrails**: Never invents experience you don't have
+- **Professional PDFs**: Two-column layout, clean typography, recruiter-ready
+- **Batch processing**: Handle 10+ jobs at once
+- **No duplicates**: Tracks already-processed jobs
+- **Zero configuration needed**: Drop your resume, run it
 
 ## Quick Start
 
 ```bash
 # 1. Clone and install
-git clone <repo-url>
-cd job-resume-tailor
+git clone https://github.com/BermyBoysTechSolutions/JobWeaver.git
+cd JobWeaver
 pip install reportlab
 
 # 2. Add your resume
-# Edit resume.md with your actual experience
+# Copy RESUME_TEMPLATE.md to resume.md and fill in your experience
 
 # 3. Set up API key
 cp auth.example.json ~/.config/resume-tailor/auth.json
 # Edit the key file with your OpenRouter API key
 # Or set: export OPENROUTER_API_KEY=sk-or-...
 
-# 4. Run it
+# 4. Scout for matching jobs
+python scout.py
+
+# 5. Or process a specific job
 python tailor.py https://linkedin.com/jobs/view/123
-```
-
-**Output**: `output/tailored_YYYYMMDD_HHMMSS_jobid.pdf`
-
-### Batch Mode
-
-```bash
-# Drop links into inbox/
-echo "https://linkedin.com/jobs/view/123" > inbox/job1.txt
-echo "https://linkedin.com/jobs/view/456" > inbox/job2.txt
-
-# Process all
-python tailor.py --batch
 ```
 
 ## File Structure
 
 ```
-.
-├── tailor.py          # Main loop: fetch → tailor → PDF
-├── resume_pdf.py      # PDF generator (two-column layout)
-├── resume.md          # Your source-of-truth resume
-├── auth.example.json  # API key template
-├── inbox/             # Drop job URLs here for batch
-├── output/            # Tailored PDFs land here
-└── logs/              # Processing history
+JobWeaver/
+├── scout.py          # 🕵️ Autonomous job scout
+├── tailor.py         # 🎯 Manual job → resume pipeline
+├── resume_pdf.py     # PDF generator (two-column layout)
+├── resume.md         # Your source-of-truth resume
+├── RESUME_TEMPLATE.md# Format guide
+├── auth.example.json # API key template
+├── inbox/            # Drop job URLs here for batch
+├── output/           # Tailored PDFs land here
+└── _applied.json     # Tracks processed jobs
 ```
 
-## How the Tailoring Works
+## Examples
 
-The system uses a strict system prompt that enforces:
+**Scout mode** — runs 8 different searches based on your resume, processes the best matches:
+```
+$ python scout.py
+🔍 Extracting search terms from resume...
+🔍 Searching with 10 queries
+  Searching: systems administrator → Found 3 results
+  Searching: M365 administrator → Found 3 results
+  ✅ PDF: scouted_20260607_saic-m365-admin.pdf
+🎯 Scout complete: 1 new tailored resume
+```
 
-- **No fabricated experience**: If your resume doesn't match the job, it says so
-- **Re-framing only**: Existing accomplishments are rewritten to emphasize relevance
-- **Key Achievements section**: 3 existing wins highlighted for each role
-- **Summary customization**: Rewritten to target the specific role + company
-- **Bullet optimization**: Irrelevant bullets dropped, relevant ones promoted
+**Manual mode** — one specific job:
+```
+$ python tailor.py https://linkedin.com/jobs/view/123
+📥 Processing...
+  Fetched job description (6,200 chars)
+  Generating tailored resume...
+✅ PDF: tailored_20260607_123.pdf
+```
 
 ## Requirements
 
 - Python 3.10+
-- `reportlab` (for PDF generation)
-- OpenRouter API key (or any OpenAI-compatible endpoint)
+- `reportlab` (PDF generation)
+- OpenRouter API key (~$0.001 per run with DeepSeek V4 Flash)
 
-Cost per run: ~$0.001 (DeepSeek V4 Flash + Kokoro TTS not needed for this)
+## The Weave Philosophy
+
+Most resume tools just match keywords. JobWeaver actually understands your experience:
+
+- **Re-frames, not fabricates**: Your achievements get rewritten to emphasize relevance, never invented
+- **Honest mismatch detection**: If a job doesn't fit, it tells you instead of lying
+- **Progressive optimization**: Each iteration teaches the model to better match your style
 
 ## License
 
 MIT
+
+---
+
+*Built by Sultan Command — because you shouldn't have to apply to jobs one at a time.*
