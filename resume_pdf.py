@@ -1,353 +1,243 @@
 #!/usr/bin/env python3
-"""
-Generate a well-formatted resume PDF matching the original LinkedIn-style template.
-Two-column layout with vertical divider, clean professional typography.
-"""
+"""Generate a clean two-column resume PDF using fpdf2."""
 
-import os, re, traceback
-from pathlib import Path
-from datetime import datetime
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.units import inch
-from reportlab.lib.colors import HexColor, black
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.enums import TA_LEFT
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
-
-# Colors
-DARK = HexColor("#2D2D2D")
-MED = HexColor("#555555")
-LIGHT = HexColor("#999999")
-DIV = HexColor("#CCCCCC")
-
-MARGIN_LR = 0.6 * inch
-MARGIN_TB = 0.45 * inch
-USABLE_W = letter[0] - 2 * MARGIN_LR
-LEFT_W = USABLE_W * 0.38
-RIGHT_W = USABLE_W * 0.59
-GAP = USABLE_W * 0.03
+import os, re
+from fpdf import FPDF
 
 
-def build_styles():
-    return {
-        "name": ParagraphStyle("N", fontName="Helvetica-Bold", fontSize=20, leading=24, textColor=DARK, alignment=TA_LEFT),
-        "subtitle": ParagraphStyle("Sub", fontName="Helvetica", fontSize=10.5, leading=13.5, textColor=MED),
-        "contact": ParagraphStyle("C", fontName="Helvetica", fontSize=8.5, leading=11, textColor=DARK),
-        "section_header": ParagraphStyle("SH", fontName="Helvetica-Bold", fontSize=9.5, leading=12, textColor=DARK),
-        "body": ParagraphStyle("B", fontName="Helvetica", fontSize=9, leading=12, textColor=DARK),
-        "body_bold": ParagraphStyle("BB", fontName="Helvetica-Bold", fontSize=9, leading=12, textColor=DARK),
-        "bullet": ParagraphStyle("BL", fontName="Helvetica", fontSize=8.5, leading=11.5, textColor=DARK, leftIndent=6, spaceAfter=1.5),
-        "date": ParagraphStyle("D", fontName="Helvetica-Oblique", fontSize=8.5, leading=11, textColor=MED),
-        "body_small": ParagraphStyle("BS", fontName="Helvetica", fontSize=8.5, leading=11, textColor=DARK),
-        "bullet_small": ParagraphStyle("BLS", fontName="Helvetica", fontSize=8.5, leading=10.5, textColor=DARK, leftIndent=6, spaceAfter=1),
-    }
+def clean_text(s):
+    """Strip non-latin-1 chars for fpdf2 core fonts."""
+    result = []
+    for ch in s:
+        try:
+            ch.encode('latin-1')
+            result.append(ch)
+        except UnicodeEncodeError:
+            if ch == '\u2013': result.append('-')
+            elif ch == '\u2014': result.append('--')
+            elif ch == '\u2019': result.append("'")
+            elif ch == '\u201c' or ch == '\u201d': result.append('"')
+            elif ch == '\u2022': result.append('-')
+            else: result.append(' ')
+    return ''.join(result)
 
 
-def parse_resume(text: str) -> dict:
-    """Parse the tailored markdown resume into a clean dict."""
-    r = {
-        "name": "",
-        "subtitle": "",
-        "contact": [],
-        "summary": "",
-        "skills": [],
-        "languages": [],
-        "certifications": [],
-        "achievements": [],
-        "experience": [],
-        "education": [],
-    }
-    current_company = ""
-
+def parse_resume(text):
+    r = {"name": "", "subtitle": "", "contact": [], "summary": "", "skills": [],
+         "languages": [], "certs": [], "exp": [], "edu": []}
     lines = text.strip().split("\n")
-    current_company = ""
-    section = None
-    job = None
-    collecting_summary = False
+    section = job = collecting = None
+    company = ""
 
     for line in lines:
         s = line.strip()
-        if not s:
-            collecting_summary = False
-            continue
-
-        # Name
+        if not s: collecting = False; continue
         if s.startswith("# ") and not s.startswith("## "):
-            r["name"] = s.replace("# ", "").strip()
-            continue
-
-        # Subtitle: bold text with @
+            r["name"] = s.replace("# ", "").strip(); continue
         if s.startswith("**") and "@" in s:
-            r["subtitle"] = s.replace("**", "").strip()
-            continue
-
-        # Sections
-        if s == "## Contact":
-            section = "contact"; continue
-        if s == "## Top Skills":
-            section = "skills"; continue
-        if s == "## Summary":
-            section = "summary"; collecting_summary = True; continue
-        if s == "## Key Achievements":
-            section = "achievements"; continue
-        if s == "## Certifications":
-            section = "certifications"; continue
-        if s == "## Experience":
-            section = "experience"; continue
-        if s == "## Education":
-            section = "education"; continue
-        if s.startswith("## AI &") or s.startswith("## AI and "):
-            section = None; continue
+            r["subtitle"] = s.replace("**", "").strip(); continue
+        if s == "## Contact": section = "contact"; continue
+        if s == "## Top Skills": section = "skills"; continue
+        if s == "## Summary": section = "summary"; collecting = True; continue
+        if s == "## Certifications": section = "certs"; continue
+        if s == "## Experience": section = "exp"; continue
+        if s == "## Education": section = "edu"; continue
+        if s.startswith("## AI &") or s.startswith("## AI and "): section = None; continue
 
         if section == "contact" and s.startswith("- "):
             parts = s[2:].split(":", 1)
             val = parts[1].strip() if len(parts) > 1 else parts[0].strip()
-            val = val.strip("*")
-            if val:
-                r["contact"].append(val)
-
-        elif section == "summary" and collecting_summary:
-            if s.startswith("- "):
-                collecting_summary = False
-            else:
-                r["summary"] += " " + s
-
+            if val: r["contact"].append(val.strip("*"))
+        elif section == "summary" and collecting:
+            if s.startswith("- "): collecting = False
+            else: r["summary"] += " " + s
         elif section == "skills":
             if s.startswith("- "):
                 t = s[2:].strip()
                 if t.startswith("**"):
-                    # Language line
-                    lang_text = t.replace("**Languages:**", "").replace("**", "").strip()
-                    if lang_text:
-                        r["languages"] = [x.strip() for x in lang_text.split(",")]
+                    lt = t.replace("**Languages:**", "").replace("**", "").strip()
+                    if lt: r["languages"] = [x.strip() for x in lt.split(",")]
                 else:
-                    # Split pipe-separated OR comma-separated skills
-                    if "|" in t:
-                        for part in t.split("|"):
-                            p = part.strip()
-                            if p:
-                                r["skills"].append(p)
-                    else:
-                        # Comma-separated
-                        for part in t.split(","):
-                            p = part.strip()
-                            if p:
-                                r["skills"].append(p)
-
-        elif section == "certifications" and s.startswith("- "):
-            r["certifications"].append(s[2:].strip())
-
-        elif section == "achievements" and s.startswith("- "):
-            r["achievements"].append(s[2:].strip())
-
-        elif section == "experience":
-            # Company name (### line)
+                    sep = "|" if "|" in t else ","
+                    for p in t.split(sep):
+                        p = p.strip()
+                        if p: r["skills"].append(p)
+        elif section == "certs" and s.startswith("- "):
+            r["certs"].append(s[2:].strip())
+        elif section == "exp":
             if s.startswith("### "):
-                if job:
-                    # If we have a pending job without a company, set it
-                    # but this usually means we finished a group
-                    pass
-                current_company = s.replace("### ", "").strip()
-                continue
-            # Bold job title
+                company = s.replace("### ", "").strip(); continue
             if s.startswith("**") and s.endswith("**"):
-                if job:
-                    r["experience"].append(job)
-                job = {"title": s.strip("*"), "company": current_company or "", "dates": "", "location": "", "bullets": []}
+                if job: r["exp"].append(job)
+                job = {"title": s.strip("*"), "company": company or "", "dates": "", "loc": "", "bullets": []}
             elif job:
-                # Italic date line (may have trailing content after closing *)
                 if s.startswith("*"):
-                    # Extract italic part (between * and *)
                     m = re.match(r'\*(.*?)\*(.*)', s)
                     if m:
-                        date_text = m.group(1).strip()
+                        job["dates"] = m.group(1).strip()
                         rest = m.group(2).strip()
-                        if "|" in rest:
-                            loc = rest.split("|", 1)[1].strip()
-                            job["location"] = loc
-                        elif rest:
-                            job["location"] = rest.strip("|").strip()
-                        job["dates"] = date_text
-                    else:
-                        date_text = s.strip("*").strip()
-                        if "|" in date_text:
-                            parts = date_text.split("|", 1)
-                            job["dates"] = parts[0].strip()
-                            job["location"] = parts[1].strip()
-                        else:
-                            job["dates"] = date_text
+                        if "|" in rest: job["loc"] = rest.split("|", 1)[1].strip()
+                        elif rest: job["loc"] = rest.strip("|").strip()
                 elif s.startswith("- "):
                     job["bullets"].append(s[2:].strip())
-                elif job and not job["company"] and s and not s.startswith("*") and not s.startswith("-"):
-                    job["company"] = s
-
-        elif section == "education" and s.startswith("- "):
+        elif section == "edu" and s.startswith("- "):
             t = s[2:].strip()
-            school = t
-            degree = ""
-            years = ""
-            if " — " in t:
-                parts = t.split(" — ", 1)
-                school = parts[0].strip().strip("*").strip()
-                degree = parts[1].strip().strip("*").strip()
-            m = re.search(r'\*?\((\d{4}.*?\d{4})\)\*?', t)
-            if m:
-                years = m.group(1)
-            if not degree and " — " not in t:
-                pass
-            r["education"].append({"school": school, "degree": degree, "years": years})
+            school, degree = t, ""
+            sep = '\u2014' if '\u2014' in t else ('\u2013' if '\u2013' in t else ('--' if '--' in t else None))
+            if sep:
+                parts = t.split(sep, 1)
+                school = parts[0].strip().strip('*').strip()
+                degree = parts[1].strip().strip('*').strip()
+            m = re.search(r'\((\d{4}.*?\d{4})\)', t)
+            years = m.group(1) if m else ""
+            r["edu"].append({"school": school, "degree": degree, "years": years})
 
-    if job:
-        r["experience"].append(job)
-
+    if job: r["exp"].append(job)
     r["summary"] = r["summary"].strip()
     return r
 
 
-def generate_pdf(output_path: str, text: str):
-    """Generate a professional two-column resume PDF."""
+def generate_pdf(output_path, text):
     r = parse_resume(text)
-    styles = build_styles()
 
-    doc = SimpleDocTemplate(
-        output_path, pagesize=letter,
-        leftMargin=MARGIN_LR, rightMargin=MARGIN_LR,
-        topMargin=MARGIN_TB, bottomMargin=MARGIN_TB,
-    )
+    pdf = FPDF("P", "mm", "Letter")
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
 
-    story = []
+    ml = 12
+    usable = 210 - 2 * ml
+    gap = 2
+    lw = usable * 0.38
+    rw = usable * 0.59
+    x_left = ml
+    x_right = ml + lw + gap
+    div_x = x_right - gap / 2
 
-    # ─── HEADER ───
-    story.append(Paragraph(r["name"], styles["name"]))
+    y = 30
+    y_r = 30
+
+    def do_sect(x, w, txt):
+        nonlocal y, y_r
+        yy = y if x == x_left else y_r
+        pdf.set_xy(x, yy); pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(w, 5, txt.upper(), new_x="RIGHT", new_y="TOP")
+        ny = pdf.get_y() + 1
+        if x == x_left: y = ny
+        else: y_r = ny
+
+    def do_body(x, w, txt, sz=8, b=False, i=False):
+        nonlocal y, y_r
+        yy = y if x == x_left else y_r
+        st = ("B" if b else "") + ("I" if i else "")
+        pdf.set_xy(x, yy); pdf.set_font("Helvetica", st, sz)
+        pdf.set_text_color(40, 40, 40)
+        pdf.multi_cell(w, 4, clean_text(txt), new_x="RIGHT", new_y="TOP")
+        ny = pdf.get_y()
+        if x == x_left: y = ny
+        else: y_r = ny
+
+    def do_italic(x, w, txt, sz=7):
+        nonlocal y, y_r
+        yy = y if x == x_left else y_r
+        pdf.set_xy(x, yy); pdf.set_font("Helvetica", "I", sz)
+        pdf.set_text_color(100, 100, 100)
+        pdf.multi_cell(w, 4, clean_text(txt), new_x="RIGHT", new_y="TOP")
+        ny = pdf.get_y()
+        if x == x_left: y = ny
+        else: y_r = ny
+        pdf.set_text_color(40, 40, 40)
+
+    def do_bullet(x, w, txt, sz=8):
+        nonlocal y, y_r
+        yy = y if x == x_left else y_r
+        pdf.set_xy(x, yy); pdf.set_font("Helvetica", "", sz)
+        pdf.set_text_color(40, 40, 40)
+        pdf.cell(3, 4, "-")
+        pdf.multi_cell(w - 3, 4, clean_text(txt), new_x="RIGHT", new_y="TOP")
+        ny = pdf.get_y()
+        if x == x_left: y = ny
+        else: y_r = ny
+
+    # HEADER
+    pdf.set_font("Helvetica", "B", 18)
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_xy(ml, 10)
+    pdf.cell(usable, 7, clean_text(r["name"]), new_x="LMARGIN", new_y="NEXT")
+
     if r.get("subtitle"):
-        story.append(Paragraph(r["subtitle"], styles["subtitle"]))
-    story.append(Spacer(1, 4))
-    story.append(HRFlowable(width="100%", thickness=0.5, color=DIV, spaceAfter=6, spaceBefore=2))
+        pdf.set_font("Helvetica", "", 9)
+        pdf.set_text_color(100, 100, 100)
+        pdf.cell(usable, 5, clean_text(r["subtitle"]), new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_draw_color(200, 200, 200)
+    pdf.line(ml, pdf.get_y(), ml + usable, pdf.get_y())
+
     if r.get("contact"):
-        ctext = "  |  ".join(r["contact"][:5])
-        story.append(Paragraph(ctext, styles["contact"]))
-    story.append(Spacer(1, 10))
+        pdf.set_font("Helvetica", "", 8)
+        pdf.set_text_color(100, 100, 100)
+        pdf.cell(usable, 5, clean_text("  |  ".join(r["contact"][:5])), new_x="LMARGIN", new_y="NEXT")
 
-    # ─── BUILD COLUMNS ───
-    left = []
-    right = []
+    pdf.ln(3)
+    pdf.set_draw_color(200, 200, 200)
+    pdf.line(div_x, 30, div_x, 270)
+    pdf.set_text_color(40, 40, 40)
 
-    # LEFT: Summary, Skills, Languages, Education, Certifications
+    # ─── LEFT ───
     if r.get("summary"):
-        left.append(Paragraph("SUMMARY", styles["section_header"]))
-        left.append(Spacer(1, 3))
-        left.append(Paragraph(r["summary"], styles["body_small"]))
-        left.append(Spacer(1, 12))
+        do_sect(x_left, lw, "Summary")
+        do_body(x_left, lw, r["summary"])
+        y += 3
 
     if r.get("skills"):
-        left.append(Paragraph("SKILLS", styles["section_header"]))
-        left.append(Spacer(1, 3))
-        # Comma-separated flowing text
-        skills_text = ", ".join(r["skills"])
-        left.append(Paragraph(skills_text + ".", styles["body_small"]))
-        left.append(Spacer(1, 10))
+        do_sect(x_left, lw, "Skills")
+        do_body(x_left, lw, ", ".join(r["skills"]) + ".")
+        y += 3
 
     if r.get("languages"):
-        left.append(Paragraph("LANGUAGES", styles["section_header"]))
-        left.append(Spacer(1, 3))
+        do_sect(x_left, lw, "Languages")
         for lang in r["languages"]:
-            left.append(Paragraph(f"• {lang}", styles["bullet_small"]))
-        left.append(Spacer(1, 10))
+            do_bullet(x_left, lw, lang)
+        y += 2
 
-    if r.get("education"):
-        left.append(Paragraph("EDUCATION", styles["section_header"]))
-        left.append(Spacer(1, 3))
-        for edu in r["education"]:
-            school = edu.get("school", "")
-            degree = edu.get("degree", "")
-            years = edu.get("years", "")
-            if school:
-                left.append(Paragraph(f"<b>{school}</b>", styles["body_small"]))
-            if degree:
-                left.append(Paragraph(degree, styles["body_small"]))
-            if years:
-                left.append(Paragraph(years, styles["date"]))
-            left.append(Spacer(1, 5))
+    if r.get("edu"):
+        do_sect(x_left, lw, "Education")
+        for edu in r["edu"]:
+            if edu.get("school"): do_body(x_left, lw, edu["school"], b=True)
+            if edu.get("degree"): do_body(x_left, lw, edu["degree"])
+            if edu.get("years"): do_italic(x_left, lw, edu["years"])
+            y += 2
 
-    if r.get("certifications"):
-        left.append(Paragraph("CERTIFICATIONS", styles["section_header"]))
-        left.append(Spacer(1, 3))
-        for cert in r["certifications"]:
-            left.append(Paragraph(f"• {cert}", styles["bullet_small"]))
+    if r.get("certs"):
+        do_sect(x_left, lw, "Certifications")
+        for c in r["certs"]:
+            do_bullet(x_left, lw, c)
 
-    # RIGHT: Key Achievements, Experience
-    if r.get("achievements"):
-        right.append(Paragraph("KEY ACHIEVEMENTS", styles["section_header"]))
-        right.append(Spacer(1, 3))
-        for ach in r["achievements"]:
-            right.append(Paragraph(f"• {ach}", styles["bullet"]))
-        right.append(Spacer(1, 10))
+    # ─── RIGHT ───
+    do_sect(x_right, rw, "Experience")
 
-    right.append(Paragraph("EXPERIENCE", styles["section_header"]))
-    right.append(Spacer(1, 3))
-    for job in r.get("experience", []):
-        title = job.get("title", "")
-        company = job.get("company", "")
-        dates = job.get("dates", "")
-        loc = job.get("location", "")
-
-        title_parts = []
-        if title:
-            title_parts.append(f"<b>{title}</b>")
-        if company:
-            title_parts.append(f"<i>{company}</i>")
-        title_html = " — ".join(title_parts) if title_parts else ""
-        if title_html:
-            right.append(Paragraph(title_html, styles["body"]))
-
-        if dates or loc:
-            meta = []
-            if dates:
-                meta.append(f"<i>{dates}</i>")
-            if loc:
-                meta.append(f"<i>{loc}</i>")
-            right.append(Paragraph(" — ".join(meta), styles["date"]))
-
-        right.append(Spacer(1, 2))
+    for job in r.get("exp", []):
+        parts = []
+        if job.get("title"): parts.append(job["title"])
+        if job.get("company"): parts.append(job["company"])
+        if parts:
+            do_body(x_right, rw, " -- ".join(parts), b=True)
+        dl = []
+        if job.get("dates"): dl.append(job["dates"])
+        if job.get("loc"): dl.append(job["loc"])
+        if dl:
+            do_italic(x_right, rw, " -- ".join(dl))
         for b in job.get("bullets", []):
-            right.append(Paragraph(f"• {b}", styles["bullet"]))
-        right.append(Spacer(1, 8))
+            do_bullet(x_right, rw, b)
+        y_r += 2
 
-    # ─── TWO-COLUMN TABLE ───
-    max_items = max(len(left), len(right))
-    while len(left) < max_items:
-        left.append(Spacer(1, 4))
-    while len(right) < max_items:
-        right.append(Spacer(1, 4))
-
-    rows = []
-    for i in range(max_items):
-        rows.append([left[i], right[i]])
-
-    tbl = Table(rows, colWidths=[LEFT_W, RIGHT_W])
-    tbl.setStyle(TableStyle([
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ('LEFTPADDING', (0, 0), (0, -1), 0),
-        ('RIGHTPADDING', (1, 0), (1, -1), 0),
-        ('TOPPADDING', (0, 0), (-1, -1), 0),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
-        # Vertical divider: line before right column
-        ('LINEBEFORE', (1, 0), (1, -1), 1, DIV),
-        ('LEFTPADDING', (1, 0), (1, -1), 10),
-    ]))
-
-    story.append(tbl)
-    doc.build(story)
+    pdf.output(output_path)
     return output_path
 
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) > 1:
-        md_path = sys.argv[1]
-        text = open(md_path).read()
-        out = sys.argv[2] if len(sys.argv) > 2 else md_path.replace(".md", ".pdf")
-        generate_pdf(out, text)
-        print(f"✅ PDF: {out}")
-    else:
-        print("Usage: python resume_pdf.py <input.md> [output.pdf]")
+    text = open(sys.argv[1]).read()
+    out = sys.argv[2] if len(sys.argv) > 2 else sys.argv[1].replace(".md", ".pdf")
+    generate_pdf(out, text)
+    print(f"✅ PDF: {out}")
