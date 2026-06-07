@@ -1,24 +1,11 @@
 #!/usr/bin/env python3
 """
-scout.py — Agent-Accessible Autonomous Job Scout
-================================================
-Designed for any AI agent to call autonomously.
-
-Agent protocol:
-  python3 scout.py                    — auto-search from resume.md
-  python3 scout.py --json             — JSON output for agent parsing
-  python3 scout.py "M365 admin"       — search specific terms
-
-Flow:
-  1. Extracts search terms from resume.md
-  2. Searches job boards for matching roles
-  3. Fetches descriptions, tailors resumes, generates PDFs
-  4. Outputs file paths for agent to collect
-
-All generated PDFs land in output/. Duplicates tracked in _applied.json.
+scout.py v2 — Agent-Accessible Autonomous Job Scout with Scrapling
+==================================================================
+Uses Scrapling for Cloudflare-bypass + JS rendering via Playwright.
 """
 
-import json, os, re, sys, time, urllib.request, urllib.parse
+import json, os, re, sys, time, asyncio
 from datetime import datetime
 from pathlib import Path
 
@@ -75,8 +62,7 @@ def call_llm(messages, system=""):
         return json.loads(resp.read())["choices"][0]["message"]["content"]
 
 def extract_search_terms():
-    """Ask LLM to extract relevant search terms from the resume."""
-    system = "You are a job search strategist. Analyze this resume and return a JSON array of 8-12 search queries that would find the best matching jobs. Focus on: job titles, skill combinations, industries. Return ONLY a JSON array of strings, no other text."
+    system = "You are a job search strategist. Analyze this resume and return a JSON array of 8-12 search queries. Return ONLY a JSON array of strings."
     user = f"Analyze this resume and give me search queries to find matching jobs:\n\n{RESUME_TEXT[:2000]}"
     result = call_llm([{"role": "user", "content": user}], system)
     try:
@@ -88,28 +74,6 @@ def extract_search_terms():
             "IT systems administrator", "cloud administrator"
         ]
 
-def search_jobs(query, max_results=3):
-    """Search for jobs using Google + site operators."""
-    results = []
-    domains = ["linkedin.com/jobs/view", "indeed.com/viewjob", "glassdoor.com/job"]
-    for domain in domains:
-        try:
-            search_url = f"https://www.google.com/search?q=site:{domain}+{'%20'.join(query.split())}+remote&num={max_results}"
-            req = urllib.request.Request(
-                search_url,
-                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
-                found = re.findall(r'https?://(?:www\.)?(?:linkedin\.com/jobs/view/\d+|indeed\.com/viewjob\?[^"\'&]+|glassdoor\.com/job[^"\'&]+)', html)
-                for u in found:
-                    clean_url = u.split('&')[0].split('?')[0]
-                    if clean_url not in results:
-                        results.append(clean_url)
-        except:
-            pass
-    return list(set(results))[:max_results]
-
 def load_applied():
     if applied_log.exists():
         return json.loads(applied_log.read_text())
@@ -118,24 +82,30 @@ def load_applied():
 def save_applied(applied):
     applied_log.write_text(json.dumps(applied, indent=2))
 
-def fetch_job_description(url: str) -> str:
-    """Fetch and extract job description from URL."""
+
+import urllib.request, urllib.parse
+from html import unescape
+
+async def fetch_with_scrapling(url: str) -> str:
+    """Fetch job description using Scrapling (Cloudflare bypass + JS rendering)."""
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            html = resp.read().decode("utf-8", errors="replace")
-        import html as html_mod
-        text = html_mod.unescape(html)
-        text = re.sub(r"<style[^>]*>.*?</style>", "", text, flags=re.DOTALL)
+        from scrapling import AsyncFetcher
+        f = AsyncFetcher()
+        r = await f.get(url)
+        if r.status != 200:
+            log(f"    Scrapling status {r.status}")
+            return ""
+        html = r.html_content or ""
+        # Strip tags and extract clean text
+        text = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL)
         text = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.DOTALL)
         text = re.sub(r"<[^>]+>", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()
+        text = unescape(re.sub(r"\s+", " ", text).strip())
+        # Find job description section
         lc = text.lower()
         markers = ["job description", "about the job", "role overview",
-                   "what you'll do", "responsibilities", "requirements", "qualifications"]
+                   "what you will do", "responsibilities", "requirements", "qualifications",
+                   "about you", "the role", "what we are looking for"]
         best = len(text)
         for m in markers:
             idx = lc.find(m)
@@ -144,14 +114,71 @@ def fetch_job_description(url: str) -> str:
         if best < len(text):
             text = text[best:]
         return text[:8000]
+    except Exception as e:
+        log(f"    Scrapling error: {e}")
+        return ""
+
+
+def fetch_job_description(url: str) -> str:
+    """Fetch job description — tries Scrapling first, falls back to urllib."""
+    try:
+        return asyncio.run(fetch_with_scrapling(url))
+    except Exception as e:
+        log(f"    Async fetch failed: {e}")
+
+    # Fallback: simple HTML fetch
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+        text = unescape(html)
+        text = re.sub(r"<style[^>]*>.*?</style>", "", text, flags=re.DOTALL)
+        text = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.DOTALL)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        lc = text.lower()
+        markers = ["job description", "about the job", "responsibilities", "requirements"]
+        best = len(text)
+        for m in markers:
+            idx = lc.find(m)
+            if idx >= 0 and idx < best:
+                best = idx
+        if best < len(text): text = text[best:]
+        return text[:8000]
     except:
         return ""
 
+
+def search_jobs(query: str, max_results: int = 3) -> list:
+    """Search for jobs using Scrapling-based Google search."""
+    results = []
+    try:
+        search_url = f"https://www.google.com/search?q={'%20'.join(query.split())}+remote+job&num={max_results*3}"
+        # Use Scrapling for search too — bypasses any blocks
+        r = asyncio.run(fetch_with_scrapling(search_url))
+        if r:
+            # Find job URLs from LinkedIn, Indeed, Greenhouse, etc.
+            for domain in ["linkedin.com/jobs/view", "indeed.com/viewjob", "boards.greenhouse.io",
+                          "glassdoor.com/job", "ziprecruiter.com", "simplyhired.com"]:
+                pattern = re.escape(domain) + r'[^"\'<>\s]+'
+                found = re.findall(r'https?://(?:www\.)?' + pattern, r)
+                for u in found:
+                    clean = u.split('&')[0].split('?')[0]
+                    if clean not in results:
+                        results.append(clean)
+    except Exception as e:
+        log(f"    Search error: {e}")
+
+    return results[:max_results]
+
+
 def tailor_resume(job_url, job_text):
-    """Tailor resume for one job. Returns (success, message, filename)."""
     from resume_pdf import generate_pdf
 
-    system = """You are an expert resume tailor. Re-frame existing experience to match the job. Never invent. Output ONLY the resume."""
+    system = "You are an expert resume tailor. Re-frame existing experience to match the job. Never invent experience. Output ONLY the resume."
     user = f"""## JOB DESCRIPTION\nURL: {job_url}\n{job_text[:5000]}\n\n## CURRENT RESUME\n{RESUME_TEXT}\n\nProduce a tailored resume for this job. Factual only."""
 
     result = call_llm([{"role": "user", "content": user}], system)
@@ -168,10 +195,10 @@ def tailor_resume(job_url, job_text):
         generate_pdf(str(OUTPUT_DIR / f"{fname}.pdf"), result)
         return True, f"✅ PDF: {fname}.pdf", fname
     except Exception as e:
-        return True, f"✅ MD: {fname}.md (PDF failed)", fname
+        return True, f"✅ MD: {fname}.md (PDF failed: {e})", fname
+
 
 def scout(queries=None, max_per_query=3):
-    """Main scout loop."""
     if not queries:
         log("🔍 Extracting search terms from resume...")
         queries = extract_search_terms()
@@ -192,7 +219,7 @@ def scout(queries=None, max_per_query=3):
                 continue
             log(f"📥 {url}")
             job_text = fetch_job_description(url)
-            if not job_text or len(job_text) < 200:
+            if not job_text or len(job_text) < 100:
                 log(f"    Could not fetch description")
                 continue
             ok, msg, fname = tailor_resume(url, job_text)
@@ -202,7 +229,7 @@ def scout(queries=None, max_per_query=3):
                 applied.append(result)
                 processed.append(result)
                 save_applied(applied)
-            time.sleep(1)
+            time.sleep(2)
 
     log(f"🎯 Scout complete: {len(processed)} new tailored resumes")
     return processed
@@ -211,9 +238,7 @@ def scout(queries=None, max_per_query=3):
 if __name__ == "__main__":
     use_json = "--json" in sys.argv or "-j" in sys.argv
     queries = [a for a in sys.argv[1:] if not a.startswith("--")]
-
     results = scout(queries if queries else None)
-
     if use_json:
         print(json.dumps({"count": len(results), "results": results}))
     else:
