@@ -121,11 +121,18 @@ def parse_resume(text: str) -> dict:
                     if lang_text:
                         r["languages"] = [x.strip() for x in lang_text.split(",")]
                 else:
-                    # Split pipe-separated skills
-                    for part in t.split("|"):
-                        p = part.strip()
-                        if p:
-                            r["skills"].append(p)
+                    # Split pipe-separated OR comma-separated skills
+                    if "|" in t:
+                        for part in t.split("|"):
+                            p = part.strip()
+                            if p:
+                                r["skills"].append(p)
+                    else:
+                        # Comma-separated
+                        for part in t.split(","):
+                            p = part.strip()
+                            if p:
+                                r["skills"].append(p)
 
         elif section == "certifications" and s.startswith("- "):
             r["certifications"].append(s[2:].strip())
@@ -235,8 +242,9 @@ def generate_pdf(output_path: str, text: str):
     if r.get("skills"):
         left.append(Paragraph("SKILLS", styles["section_header"]))
         left.append(Spacer(1, 3))
-        for sk in r["skills"]:
-            left.append(Paragraph(f"• {sk}", styles["bullet_small"]))
+        # Comma-separated flowing text
+        skills_text = ", ".join(r["skills"])
+        left.append(Paragraph(skills_text + ".", styles["body_small"]))
         left.append(Spacer(1, 10))
 
     if r.get("languages"):
