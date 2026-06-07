@@ -46,7 +46,7 @@ def _load_api_key():
         return env_key
     raise RuntimeError("No API key found")
 
-API_KEY = ***
+API_KEY = _load_api_key()
 MODEL = "deepseek/deepseek-v4-flash"
 
 os.makedirs(INBOX_DIR, exist_ok=True)
