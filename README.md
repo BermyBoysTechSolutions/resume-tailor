@@ -1,33 +1,44 @@
 # JobWeaver 🕸️
 
-**An AI-agent-native job scout and resume tailor.**
+**An AI-agent-native job scout, resume tailor, and cover letter generator.**
 
-Designed to be called by any AI agent (OpenClaw, Claude Code, Codex, OpenCode, etc.) to autonomously scout job listings, tailor resumes, and generate recruiter-ready PDFs.
+Designed to be called by any AI agent (OpenClaw, Claude Code, Codex, OpenCode, etc.) to autonomously scout job listings, tailor resumes, generate cover letters for the best-fit matches, and produce recruiter-ready PDFs.
+
+## Features
+
+- **Scout** — Finds new job postings via web search with Scrapling (Cloudflare bypass)
+- **Tailor** — Rewrites your resume to match each job description (anti-fabrication guardrails)
+- **Cover Letters** — Auto-generates for top ~25% of matched jobs (ranked by LLM fit score)
+- **Rank** — LLM evaluates and scores all jobs by fit before deciding who gets a cover letter
+- **PDF** — Generates a tight one-page two-column recruiter-ready PDF
+- **Track** — `_applied.json` prevents re-processing the same job
 
 ## Agent Protocol
 
-All tools are CLI-callable with zero interactive input. Every output lands in `output/` as clean files.
+All tools are CLI-callable with zero interactive input. Every output lands in `output/`.
 
 ```
-# Agent: find matching jobs and generate tailored PDFs
+# Full auto: search → tailor → rank → cover letters → PDFs
 python3 scout.py
+python3 scout.py --count 20    # find exactly N jobs
 
-# Agent: tailor resume for a specific job the agent already found
-python3 tailor.py --url https://linkedin.com/jobs/view/123 --desc "job description text here"
+# Single job + optional cover letter
+python3 tailor.py --url https://linkedin.com/jobs/view/123 --desc "job description" [--cover --company "Acme" --title "Role"]
 
-# Agent: batch process multiple jobs
+# Batch inbox processing (auto-cover for ~25%)
 python3 tailor.py --batch
-```
 
-No prompts. No config files to edit mid-run. Just `resume.md` and an API key.
+# Standalone cover letter
+python3 cover_letter.py --url <url> --company "Acme" --title "Role" --desc "job description"
+```
 
 ## How Humans Use It
 
 **🕸️ Scout Mode** — "Find me jobs I'd be good for"
-- Analyzes your resume, searches job boards, tailors everything, delivers PDFs
+- Analyzes your resume, searches job boards, tailors everything, ranks by fit, generates cover letters for top 25%, delivers PDFs
 
 **🎯 Manual Mode** — "Tailor this specific job"
-- Drop a link, get a PDF back
+- Drop a link, get a PDF + optional cover letter back
 
 ## Quick Start
 
@@ -48,38 +59,52 @@ cp auth.example.json ~/.config/resume-tailor/auth.json
 # Scout mode — finds matching jobs
 python3 scout.py
 
-# Manual mode — specific job
-python3 tailor.py https://linkedin.com/jobs/view/123
+# Manual mode — specific job with cover letter
+python3 tailor.py --url https://linkedin.com/jobs/view/123 --desc "desc here" --cover --company "Acme" --title "Role"
 ```
+
+## Cover Letter Flow
+
+1. Scout finds N jobs, fetches descriptions, tailors resumes
+2. LLM ranks all N jobs by fit (1-10 scale)
+3. Top ~25% (minimum 1) get a cover letter generated
+4. Cover letters saved as `cover_<timestamp>_<job_id>.txt` in `output/`
 
 ## File Structure
 
 ```
 JobWeaver/
-├── scout.py          # Auto scout — resume → search → tailor → PDF
-├── tailor.py         # Single job — URL/desc → tailor → PDF
-├── resume_pdf.py     # PDF generator (two-column layout)
-├── resume.md         # Your source-of-truth resume ← AGENT READS THIS
-├── output/           # All generated PDFs ← AGENT READS THIS
-└── _applied.json     # Duplicate tracking
+├── scout.py          # Full pipeline — search → tailor → rank → cover letters → PDF
+├── tailor.py         # Single/batch — URL/desc → tailor → cover (opt) → PDF
+├── cover_letter.py   # Standalone cover letter generator
+├── resume_pdf.py     # PDF generator (one-page two-column reportlab layout)
+├── resume.md         # Your source-of-truth resume (lock this, agent reads it)
+├── output/           # All generated PDFs, cover letters, rankings
+│   ├── scouted_*.pdf
+│   ├── cover_*.txt
+│   ├── _applied.json # Duplicate tracking
+│   └── batch_*.json  # Run manifests
+├── logs/             # Scout and tailor logs
+└── inbox/            # Drop URL files here for batch processing
 ```
 
 ## Agent Integration Example
 
-This is designed to slot into any multi-agent system. Here's how an orchestrator agent (like OpenClaw's "Ibrahim") would use it:
+Designed to slot into any multi-agent system:
 
 ```
-Agent receives: "Find me jobs and tailor my resume"
-Agent calls:    python3 scout.py
-Agent reads:    output/ for generated PDFs
-Agent delivers: PDFs to human via Telegram/Discord/Slack
+Orchestrator agent receives: "Find me 10 jobs, pick the best fits, and generate cover letters"
+Orchestrator calls:    python3 scout.py --count 10
+Orchestrator reads:    output/ for * .pdf and cover_* .txt
+Orchestrator delivers: Best-fit PDs + cover letters to human
 ```
 
 ## Design Principles
 
 - **Agent-first**: Every script is CLI-callable, non-interactive, output predictable
-- **Zero hallucination**: Strict guardrails prevent inventing experience
-- **Professional output**: Two-column PDFs, not markdown files
+- **Zero hallucination**: Strict guardrails + temperature 0.3 prevent inventing experience
+- **Rank before cover**: Cover letters only for best-fit jobs, not wasted on weak matches
+- **Professional output**: One-page two-column PDFs, not raw markdown
 - **Duplicate-proof**: `_applied.json` means you never re-process the same job
 
 ## Requirements
