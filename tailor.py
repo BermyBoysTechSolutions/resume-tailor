@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
 """
-tailor.py — Agent-Accessible Job Resume Tailor
-===============================================
-Designed for any AI agent to call autonomously.
-
+tailor.py — Agent-Accessible Job Resume Tailor + Cover Letter Support
+======================================================================
 Agent protocol:
-  1. Agent reads resume.md
-  2. Agent fetches job description (via web tools or search)
-  3. Agent calls: python3 tailor.py --url <job_url> --desc "description" [--json]
-  4. Agent reads output/ for the generated PDF
+    python3 tailor.py --url <job_url> --desc "description" [--cover] [--company "X"] [--title "Y"] [--json]
 
-Standalone CLI:
+Batch:
+    python3 tailor.py --batch    (auto-cover for first 25%)
+
+Standalone:
     python3 tailor.py https://linkedin.com/jobs/view/123
-    python3 tailor.py --batch
-
-Agent flags:
-    --url <url>       Job listing URL
-    --desc <text>     Job description text (agent provides this)
-    --json / -j       JSON output for easy agent parsing
 """
 
 import json, os, re, sys, time, urllib.request
@@ -120,85 +112,93 @@ def call_llm(messages, system=""):
         return json.loads(resp.read())["choices"][0]["message"]["content"]
 
 
-def tailor_resume(job_url, job_text):
-    """Tailor resume for one job. Returns (success_bool, output_text)."""
+def tailor_resume(job_url, job_text, cover=False, company="", job_title=""):
+    """Tailor resume for one job. Returns (success, msg, pdf_filename, cover_path)."""
     from resume_pdf import generate_pdf
     system = """You are an expert resume tailor. You take a candidate's resume and a job description and produce a version optimized for that role.
 
 CRITICAL — DO NOT FABRICATE:
-- If the candidate's experience doesn't match the job, say exactly: "❌ No match — this resume is not a good fit for this role."
+- If the candidate's experience doesn't match, say exactly: "(no match) this resume is not a good fit for this role."
 - NEVER invent new roles, employers, degrees, certifications, or skills.
-- NEVER add tools, technologies, or domains the candidate hasn't worked with.
-- "Key Achievements" must use EXISTING accomplishments rewritten, not invented.
 - Summary must be a reframe of existing experience, not fiction.
-
 RULES:
-1. Keep same structure and experience — RE-FRAME, don't fabricate
+1. Keep same structure — RE-FRAME, don't fabricate
 2. Rewrite summary to target the specific role + company
 3. Emphasize relevant bullets, remove irrelevant ones
-4. Add "Key Achievements" section with 3 rewritten existing accomplishments
-5. Keep contact info identical
-6. Output ONLY the resume — no commentary
-7. If weak match, keep changes minimal"""
+4. Keep contact info identical
+5. Output ONLY the resume — no commentary"""
 
-    user = f"""## JOB DESCRIPTION
-URL: {job_url}
-
-{job_text[:6000]}
-
-## CURRENT RESUME
-
-{RESUME_TEXT}
-
-## INSTRUCTIONS
-Produce a version of my resume tailored for THIS job. Everything factual — re-frame, re-order, emphasize what matters. Rewrite the Summary to speak to this specific role."""
+    user = "## JOB DESCRIPTION\nURL: %s\n%s\n\n## CURRENT RESUME\n%s\n\nProduce a version of my resume tailored for THIS job." % (job_url, job_text[:6000], RESUME_TEXT)
 
     log("  Generating...")
     result = call_llm([{"role": "user", "content": user}], system)
 
-    if result.startswith("❌"):
-        return False, result, ""
+    if result.startswith("(no match)"):
+        return False, result, "", ""
 
     safe = re.sub(r"[^a-zA-Z0-9]", "_", (job_url.split("/")[-1] or job_url)[:30])[:50]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = f"tailored_{ts}_{safe}"
+    fname = "tailored_%s_%s" % (ts, safe)
 
-    with open(OUTPUT_DIR / f"{fname}.md", "w") as f:
+    with open(OUTPUT_DIR / ("%s.md" % fname), "w") as f:
         f.write(result)
 
-    pdf_path = str(OUTPUT_DIR / f"{fname}.pdf")
+    pdf_path = str(OUTPUT_DIR / ("%s.pdf" % fname))
+    cover_path = None
     try:
         generate_pdf(pdf_path, result)
-        return True, f"✅ PDF: {fname}.pdf", f"{fname}.pdf"
+        out_msg = "(done) PDF: %s.pdf" % fname
     except Exception as e:
-        log(f"  PDF generation failed: {e}")
-        return True, f"✅ Markdown: {fname}.md", f"{fname}.md"
+        log("  PDF generation failed: %s" % e)
+        pdf_path = ""
+        out_msg = "(done) MD: %s.md" % fname
+
+    # Generate cover letter if requested
+    if cover and company and job_title:
+        try:
+            from cover_letter import generate_cover_letter
+            cover_path = generate_cover_letter(job_title, company, job_url, job_text, output_prefix=fname)
+            out_msg += " + (cover letter)"
+            log("  Cover letter: %s" % cover_path)
+        except Exception as e:
+            log("  Cover letter failed: %s" % e)
+
+    return True, out_msg, ("%s.pdf" % fname) if pdf_path else ("%s.md" % fname), cover_path
 
 
-def process_job(url):
-    log(f"📥 {url}")
+def process_job(url, cover=False, company="", job_title=""):
+    log("(in) %s" % url)
     text = fetch_job_description(url)
     if not text or len(text) < 200:
-        return {"url": url, "status": "error", "error": "Could not fetch job description (got <200 chars)"}
-    log(f"  Fetched {len(text)} chars")
-    ok, msg, pdf_file = tailor_resume(url, text)
-    return {"url": url, "status": "done" if ok else "no_match", "message": msg, "pdf": pdf_file, "content": msg if ok else ""}
+        return {"url": url, "status": "error", "error": "Could not fetch job description"}
+    log("  Fetched %d chars" % len(text))
+    ok, msg, pdf_file, cover_file = tailor_resume(url, text, cover=cover, company=company, job_title=job_title)
+    out = {"url": url, "status": "done" if ok else "no_match", "message": msg, "pdf": pdf_file}
+    if cover_file:
+        out["cover"] = cover_file
+    return out
 
 
 if __name__ == "__main__":
     use_json = "--json" in sys.argv or "-j" in sys.argv
 
-    # Agent protocol: --url + --desc (agent provides description directly)
+    # Agent protocol: --url + --desc + optional --cover, --company, --title
     if "--url" in sys.argv and "--desc" in sys.argv:
         url_idx = sys.argv.index("--url") + 1
         desc_idx = sys.argv.index("--desc") + 1
+        company = ""
+        job_title = ""
+        gen_cover = "--cover" in sys.argv
+        if "--company" in sys.argv: company = sys.argv[sys.argv.index("--company") + 1]
+        if "--title" in sys.argv: job_title = sys.argv[sys.argv.index("--title") + 1]
         if url_idx < len(sys.argv) and desc_idx < len(sys.argv):
             url = sys.argv[url_idx]
             desc = sys.argv[desc_idx]
-            log(f"📥 Agent-called: {url}")
-            ok, msg, pdf_file = tailor_resume(url, desc)
+            ok, msg, pdf_file, cover_file = tailor_resume(url, desc, cover=gen_cover, company=company, job_title=job_title)
             if use_json:
-                print(json.dumps({"status": "done" if ok else "no_match", "message": msg, "pdf": pdf_file}))
+                out = {"status": "done" if ok else "no_match", "message": msg, "pdf": pdf_file}
+                if cover_file: out["cover"] = cover_file
+                print(json.dumps(out))
             else:
                 print(msg)
             sys.exit(0)
@@ -209,30 +209,38 @@ if __name__ == "__main__":
         for f in sorted(INBOX_DIR.glob("*.txt")):
             found = re.findall(r"https?://[^\s]+", f.read_text())
             urls.extend(found)
-            f.rename(INBOX_DIR / f"{f.stem}.done{f.suffix}")
-        log(f"📚 Found {len(urls)} URLs in inbox")
+            f.rename(INBOX_DIR / ("%s.done%s" % (f.stem, f.suffix)))
+        log("(batch) Found %d URLs" % len(urls))
         results = []
-        for u in urls:
-            r = process_job(u)
-            log(f"  {r['status']}: {r.get('message', '')}")
+        for i, u in enumerate(urls):
+            gen_cover = i < max(1, len(urls) // 4)
+            r = process_job(u, cover=gen_cover)
+            log("  %s: %s" % (r['status'], r.get('message', '')))
             results.append(r)
             time.sleep(1)
         if use_json:
             print(json.dumps(results))
+        sys.exit(0)
 
     # Single URL from CLI
     elif len(sys.argv) > 1 and sys.argv[1].startswith("http"):
-        r = process_job(sys.argv[1])
+        gen_cover = "--cover" in sys.argv
+        company = ""
+        job_title = ""
+        if "--company" in sys.argv: company = sys.argv[sys.argv.index("--company") + 1]
+        if "--title" in sys.argv: job_title = sys.argv[sys.argv.index("--title") + 1]
+        r = process_job(sys.argv[1], cover=gen_cover, company=company, job_title=job_title)
         if use_json:
             print(json.dumps(r))
         else:
-            print(r.get("message", "❌ Failed"))
+            print(r.get("message", "(fail)"))
             if r["status"] == "done":
-                print("\n─── Preview ───")
-                md_file = r.get("pdf", "").replace(".pdf", ".md")
+                print("\n--- Preview ---")
+                md_file = (r.get("pdf", "") or "").replace(".pdf", ".md")
                 md_path = OUTPUT_DIR / md_file
                 if md_path.exists():
                     print(md_path.read_text()[:1200])
 
     else:
+        # Also source __doc__ isn't stripped so print it directly
         print(__doc__.strip())
